@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Go + Gin + GORM · MySQL · Redis · RabbitMQ · SSE · Vue 3 · Docker</strong><br/>
-  API / Worker 双进程架构 · 全栈容器化 · 46 个 API 路径 / 47 个操作 · 129 个 Go 测试用例
+  API / Worker 双进程架构 · Redis / mini-etcd 可切换分布式锁 · 全栈容器化 · 46 个 API 路径 / 47 个操作 · 129 个 Go 测试用例 · 微基准 + 端到端 + 整体压测
 </p>
 
 <p align="center">
@@ -54,8 +54,10 @@
 | 维度 | 数据 |
 | --- | --- |
 | 后端 API 路径 / 操作 | 46 条路径 / 47 个操作（Swagger 自动生成） |
-| Go 测试 | 15 个测试文件，129 个 `Test` 函数，`go test ./...` 全部通过 |
-| Docker Compose 服务 | 6 个：MySQL、Redis、RabbitMQ、backend-api、backend-worker、Nginx |
+| Go 测试 | 17 个测试文件，129 个 `Test` 函数 + 7 个锁层 `Benchmark`，`go test ./...` 全部通过 |
+| 分布式锁 | `lock.Locker` 接口抽象，`LOCK_BACKEND=redis\|etcd` 配置切换；Redis 与 mini-etcd 双实现 |
+| Docker Compose 服务 | 6 个：MySQL、Redis、RabbitMQ、backend-api、backend-worker、Nginx（另有 `docker-compose.etcd.yml` 叠加编排 mini-etcd 锁） |
+| 压测数据 | 锁层微基准、端到端 k6 压测、项目级整体压测（4 vCPU + 8GB 虚拟机，单机全栈与压测客户端同机） |
 | 数据表 | 用户、视频、视频标签、点赞、评论、关注、通知、私信 |
 | 实时通道 | 单条 SSE 长连接同时承载通知与私信，按 `type` 分流 |
 
@@ -106,7 +108,9 @@
 | MySQL | 8.0 | 业务主存储，utf8mb4，Asia/Shanghai |
 | Redis | 7-alpine | 缓存、计数、限流、分布式锁、Pub/Sub、ZSet 会话列表 |
 | RabbitMQ | 3-management | 点赞 / 评论事件异步解耦，DLX 死信队列 |
-| Nginx | alpine | 前端静态托管、API 反向代理、SSE 长连接、上传资源 Range |
+| Nginx | alpine | 前端静态托管、API 反向代理（upstream keepalive 连接复用）、SSE 长连接、上传资源 Range |
+| mini-etcd | 自研三节点集群（gRPC + mTLS） | 可选分布式锁后端：Lease + Txn + 自动续租，Raft 复制 + bbolt 持久化 |
+| k6 | v2.4.0 | 端到端锁压测与项目级整体压测 |
 | Docker / Compose | Compose v2 | 全栈容器化与健康检查编排 |
 
 ---
@@ -163,7 +167,7 @@ flowchart TB
 ### 3.2 流量走向
 
 1. **浏览器访问前端**：Nginx 托管 `frontend/dist`，`try_files` 回退到 `index.html`，支持 Vue Router history 模式。
-2. **业务 API**：前端统一请求 `/api/*`，Nginx 通过 `rewrite ^/api(/.*)$ $1 break` 去掉前缀后转发到 `backend-api:8080`。
+2. **业务 API**：前端统一请求 `/api/*`，Nginx 通过 `rewrite ^/api(/.*)$ $1 break` 去掉前缀后转发到 `backend-api:8080`。`upstream backend_api` 使用 `keepalive 64`、`keepalive_requests 10000`、`keepalive_timeout 60s` 复用后端连接，并配合 `zone` + `server ... resolve` 保持 Docker DNS 动态刷新，避免高并发读压测时出现 502（见 4.9 与 4.11）。
 3. **SSE 实时通道**：前端 `EventSource` 连接同源 `/sse?ticket=...`，Nginx 使用独立 `location = /sse`，关闭 `proxy_buffering`，读写超时提升到 1 小时，确保消息不被缓冲。
 4. **上传资源**：`/upload/` 由 Nginx 直接 `alias` 到宿主机挂载目录，视频天然支持 HTTP Range，边下边播，不占用 Go 进程文件流。
 5. **Swagger 与内置静态资源**：`/swagger/`、`/static/` 转发给 Go API；用户上传资源不经过 Go。
@@ -183,6 +187,7 @@ flowchart TB
 - API 与 Worker 可独立扩缩容：读流量大时扩 API，事件积压时扩 Worker。
 - 两者共享同一镜像，CI 只需构建一次；Compose 中通过 `command` 区分启动入口。
 - 两者都实现了信号监听与优雅退出：API 等待在途请求（10s），Worker 等待在途消息（5s）。
+- **分布式锁是接口抽象、后端可配置**：API 与 Worker 都通过 `lock.NewLocker(LOCK_BACKEND, redisCache, etcdCfg)` 获取同一套 `lock.Locker` 接口（`Lock` / `Unlock` + `Close`）。默认 `redis`，设为 `etcd` 时改为连接 mini-etcd 三节点集群（mTLS，`ETCD_ADDRS` / 证书路径 / `ETCD_CALL_TIMEOUT` 默认 3s）；业务层（分片上传锁、通知业务键锁）无需改代码。切换 `LOCK_BACKEND` 后重建 `backend-api` 与 `backend-worker` 即可，无需重建镜像；使用 etcd 时叠加 `docker-compose.etcd.yml` 挂载证书并加入 mini-etcd 网络。
 
 ---
 
@@ -442,8 +447,86 @@ Feed 的 5 条读路径都使用 **Keyset Pagination（游标分页）**，不�
 - **超时控制**：HTTP Server 设置 `ReadHeaderTimeout 5s`、`ReadTimeout/WriteTimeout 120s`、`IdleTimeout 60s`；缓存操作常用 50ms 短超时；每类 MQ 消息 2 秒处理超时。
 - **优雅退出**：监听 `SIGINT/SIGTERM`，API 停止接收新请求并等待在途请求，Worker 停止拉取并等待在途消息；关闭顺序为 MQ → Redis → MySQL。
 - **健康检查**：MySQL `mysqladmin ping`、Redis `redis-cli ping`、RabbitMQ `rabbitmq-diagnostics ping`、API `/healthz`；Nginx 等 API 健康后再启动，避免启动瞬间 502。
-- **Nginx 动态 DNS**：使用 Docker 内置 `resolver 127.0.0.11` + 变量形式 `proxy_pass`，容器重建后 IP 变化也能每 10 秒重新解析，避免长期 502。
+- **Nginx 动态 DNS + 连接复用**：`resolver 127.0.0.11 valid=10s` 配合 `upstream backend_api { zone ...; server backend-api:8080 resolve; keepalive 64; keepalive_requests 10000; keepalive_timeout 60s; }`，并在各代理 location 设置 `Connection ""`。早期变量形式 `proxy_pass` 每次请求新建 TCP 连接，高并发压测下 Nginx 容器累积 `TIME_WAIT` 耗尽临时端口，出现 `connect() failed (99: Address not available)` 502（单轮 314/8,288 = 3.79%）；改为 upstream keepalive 后全部读阶段 502 归零，`read-warm-v20` 从 577.6 req/s 提升到 1,129.19 req/s（受虚拟机波动影响，仅作旁证）。注意：`nginx.conf` 是单文件 bind mount，编辑后原子替换会改变 inode，需 `docker compose up -d --force-recreate nginx` 才能生效。
 - **多阶段镜像**：`golang:1.26.3-alpine` 编译出 `api` / `worker` 两个静态二进制，运行阶段使用 `alpine`，镜像体积小、启动快。
+
+### 4.10 可插拔分布式锁：Redis 与 mini-etcd 双实现与实测对比
+
+#### 接口抽象与切换
+
+- 业务只依赖 `internal/infra/lock/lock.go` 的 `Locker` 接口：`Lock(ctx, key, ttl) (token, ok, err)` 与 `Unlock(ctx, key, token) error`；`ClosableLocker` 增加 `Close()`，供进程退出统一释放连接。
+- `factory.go` 的 `NewLocker(backend, redisCache, etcdCfg)` 按 `LOCK_BACKEND` 创建实现，空值回退 `redis`，非法值启动即报错：
+  - **Redis 实现**（`redis.go`）：`randToken(16)` 生成 token + `SETNX` 加锁，Lua 脚本校验 token 后 `DEL` 解锁；缓存禁用时 `Lock` 直接返回 `ok=false` 走上层回源降级。
+  - **mini-etcd 实现**（`etcd.go`）：适配自研 `mini-etcd/pkg/client` 的 `*client.Mutex`（`LeaseGrant` + `Txn` 抢锁 + 持锁后台自动续租 + `LeaseRevoke` 释放），将 SDK 的有状态 `Mutex` 映射为接口的无状态 token 语义（`sync.Map` 记录 token → `{key, mutex}`，`LoadAndDelete` 保证并发 `Unlock` 只释放一次，token 不存在/key 不匹配按幂等成功）。TTL 参数为秒，向上取整并至少 1 秒；mTLS 证书必填，`ETCD_CALL_TIMEOUT` 默认 3s。
+- **注意语义差异**：mini-etcd SDK 持锁期间会自动续租，进程存活但忘记 `Unlock` 时不会像 Redis 固定 TTL 那样自动过期；进程崩溃或 `Client.Close` 后按 TTL 释放。
+- mini-etcd 通过 `docker-compose.etcd.yml` 叠加挂载证书（`../mini-etcd/certs`）并加入 `mini-etcd_minietcd-net` 网络；Dockerfile 通过 `additional_contexts` 注入同级 `../mini-etcd` 源码，满足 `go.mod` 的 `replace mini-etcd => ../../mini-etcd`。
+
+#### 锁层微基准（Go Benchmark，3 次取中位数）
+
+压测直接针对 `lock.Locker` 接口（不经过 Gin / MySQL），并发 `1/4/8/16`，`-benchtime=5s -count=3`：
+
+| 场景（16 并发） | 指标 | Redis | mini-etcd | 差距 |
+| --- | --- | ---: | ---: | ---: |
+| 多 key 无竞争 | 吞吐 (attempts/s) | 13,220 | 238.0 | Redis 为 55.5× |
+| 多 key 无竞争 | Lock p50 | 0.5371 ms | 48.53 ms | 90.4× |
+| 多 key 无竞争 | Unlock p50 | 0.5396 ms | 17.30 ms | 32.1× |
+| 单 key 高竞争 | 有效抢锁/s（attempts/s × acquired-%） | 1,940.8 | 45.2 | Redis 为 43× |
+| 单 key 高竞争 | Lock p50 | 0.4511 ms | 58.56 ms | 130× |
+| 单 key 高竞争 | 抢锁成功率 | 6.138% | 17.78% | 语义差异见下 |
+
+- 所有用例 `acquired-%` 与 `errors=0`，未观察到互斥失效；Redis 单 key 成功率基本符合 `1/n`（24.91% / 12.36% / 6.138%），mini-etcd 更高是因为每次尝试先 `LeaseGrant` 再 `Txn`，失败还会同步撤销孤儿租约，并非互斥失效。
+- **差距来源**：一次完整 mini-etcd Lock+Unlock = **3 次 Raft 写**（Lock = `LeaseGrant + Txn`，Unlock = `LeaseRevoke`），每次约 5ms（共识复制 + bbolt 落盘）；Redis 锁几乎全部是网络 RTT（单并发 Lock p50 0.3855ms vs `PING` p50 0.3699ms，仅多约 15.6µs；Unlock 多约 22.8µs）。高竞争下 etcd 失败尝试同样消耗 3 次写，进一步挤占有效吞吐。
+- Redis 降级路径：`LOCK_BACKEND=redis` 且缓存禁用时，`Lock` 仅内存判断返回 `ok=false`，约 20ns/op、`~50M attempts/s`，无网络访问。
+- 微基准环境说明：AMD Ryzen 7 7840H **4 vCPU + 8GB 内存的 VMware 虚拟机**，Redis 为 `redis:7-alpine`（开启 AOF，Docker 端口映射，本机 PING p50 约 0.37ms 偏高），mini-etcd 为三节点 Docker Compose 集群；所有服务与压测进程同机，绝对值不代表生产，应看相对差距与扩展趋势。详见 `backend/docs/distributed-lock/redis-vs-mini-etcd.md`。
+
+#### 端到端 HTTP 压测（k6，16 VU × 30s）
+
+压测接口为 `POST /video/chunk/upload?upload_id=<id>&index=0`（1 字节分片，完整经过 Nginx → JWT 鉴权 → 分布式锁 → 会话读写 → 分片 `fsync`/rename → Unlock），脚本 `test/stress/lock_e2e.js`：
+
+| 场景 | 后端 | 吞吐 (req/s) | avg | p50 | p95 | p99 | max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 多 key 无竞争（`multi`） | Redis | 734.9 | 21.30 ms | 18.90 ms | 40.71 ms | 56.55 ms | 159.11 ms |
+| 多 key 无竞争（`multi`） | mini-etcd | 151.0 | 103.83 ms | 102.13 ms | 139.87 ms | 158.74 ms | 225.42 ms |
+| 单 key 高竞争（`single`） | Redis | 263.9 | 59.93 ms | 4.87 ms | 258.97 ms | 462.97 ms | 1.27 s |
+| 单 key 高竞争（`single`） | mini-etcd | 43.7 | 362.11 ms | 191.61 ms | 1.24 s | 1.92 s | 2.78 s |
+
+- 四组用例全部 `checks=100%`、`unexpected_errors=0`、`lock_busy=0`（未触发 3s 抢锁等待超时）。
+- 无竞争：mini-etcd 吞吐为 Redis 的 `1/4.87`，avg 4.87×，p50 5.40×；差距小于微基准的 55.5×，因为端到端公共链路（Nginx、鉴权、Redis 会话、虚拟机磁盘 `fsync`）稀释了锁层差异。
+- 单 key 竞争：mini-etcd 吞吐为 Redis 的 `1/6.04`，p50 39.3×；其有效吞吐 43.7/s 与微基准的 45.2/s 几乎一致，说明已被 etcd 串行锁周期限制；Redis 低 p50 + 长尾是因为 `ChunkService.acquireLock` 采用 50ms 轮询重试，p95 `258.97ms ≈ 5×50ms`、p99 `462.97ms ≈ 9×50ms`。
+- **选型结论**：分片上传、缓存击穿保护等高频短临界区优先 Redis 锁；对强一致要求高于延迟、QPS 较低的场景（关键状态迁移、后台任务）可选 mini-etcd/etcd。详见 `backend/docs/lock-e2e/redis-vs-mini-etcd-e2e.md`。
+
+### 4.11 项目级整体压测：全栈容量基线与最终一致性验证
+
+压测套件位于 `test/overall-stress-testing/`（`run_all.sh` 一键完成基线恢复 → 灌数 → 令牌生成 → 清缓存 → 多阶段压测 → 队列追平 → 最终快照），报告见 `backend/docs/overall-stress/overall-stress-test-report.md`。
+
+#### 测试环境（受限）
+
+- **4 vCPU + 8GB 内存的 VMware 虚拟机**（AMD Ryzen 7 7840H，可用内存 7.7 GiB），k6 客户端与 Nginx、API、Worker、MySQL、Redis、RabbitMQ 全部运行在同一台机器上，共享 CPU/磁盘/网络；绝对数字代表“整机可用容量”，会低于物理机或分布式部署。
+- 部署为 Docker Compose，Nginx 经 `upstream backend_api` + `keepalive 64` 反代，`LOCK_BACKEND=redis`；默认 DEBUG 日志（压测窗口约 101,636 条 DEBUG 日志）带来额外 CPU/IO 开销，结果偏保守。
+- 测试数据：200 用户、2,000 视频、4,000 标签、2,000 关注、10,000 点赞、3,000 评论、3,000 通知、1,000 私信；每个阶段只跑 15s 单轮采样，无多轮中位数。
+
+#### 主要结果（共 64,112 请求，全部 `biz_ok`，非预期错误 0，429 为 0）
+
+| 阶段 | 负载 | 吞吐 | avg | p95 | p99 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `read-warm-v5` | 5 VU，读混合 | 734.18 req/s | 6.62 ms | 26.46 ms | 35.00 ms |
+| `read-warm-v10` | 10 VU，读混合 | 996.30 req/s | 9.86 ms | 43.79 ms | 57.73 ms |
+| `read-warm-v20` | 20 VU，读混合 | 1,129.19 req/s | 17.51 ms | 81.73 ms | 110.27 ms |
+| `read-cold-v10` | 10 VU，清理 9,302 个测试 key 后 | 911.86 req/s | 10.78 ms | 43.76 ms | 56.66 ms |
+| `write-r5/r10/r20` | 5/10/20 req/s 异步写 | 5.06 / 10.06 / 20.05 req/s | 5.18～5.36 ms | 8.05～8.79 ms | 8.79～10.22 ms |
+| `mixed-r10/r20/r40` | 50/100/200 HTTP req/s 混合旅程 | 50.00 / 100.19 / 200.01 req/s | 6.32～7.16 ms | 20.63～24.74 ms | 23.21～26.94 ms |
+
+- **读扩展性拐点**：10 → 20 VU 吞吐仅 +13.3%（996.30 → 1,129.19 req/s），p95 却从 43.79 ms 升到 81.73 ms（+86.6%），进入饱和区。资源采样显示 MySQL 平均 CPU 约 99.6%（峰值 140.5%，约 1.4 核）是第一瓶颈，`backend-api` 平均约 74.0%（峰值 129.7%）次之；Redis 均值约 22.2%、Nginx 约 11.7%，均未饱和。
+- **最慢接口**：`GET /feed/listByFollowing` v20 下 avg 85.02 ms / p95 119.01 ms / p99 139.12 ms，是整体尾延迟主要来源；其余接口 p95 在 12.73～26.05 ms。
+- **冷缓存影响可控**：清空 9,302 个压测相关 Redis key 后整体吞吐 -8.5%、p50 +11.4%，整体 p95/p99 基本不变；主要影响视频详情 `GET /video/:id`（avg +32.6%、p95 +22.9%），因为详情缓存 miss 需加锁回源并回写。
+- **异步写稳定**：5～20 req/s 写 p95 始终 < 9ms；RabbitMQ `like.events` / `comment.events` 瞬时最大积压仅 1 条、DLQ 为 0，结束队列全部归零。
+- **最终一致性逐条对齐**：本轮新增点赞 822 → `likes` 10,000 → 10,822；新增评论 758 → `comments` 3,000 → 3,758；新增通知 1,552（822 - 28 条自赞过滤 + 758）→ `notifications` 3,000 → 4,552，均与数据库实际值完全一致。
+- **Nginx keepalive 修复**：见 4.9；修复前冷读出现 3.79% 502（`EADDRNOTAVAIL`），修复后读阶段 502 归零。
+
+#### 测试局限与复用
+
+- 单机共享资源、单轮 15s 采样、DEBUG 日志偏保守；未覆盖公开 Feed（IP 限流）、SSE、分片上传容量、故障降级、soak 与多实例水平扩展；写负载最高 20 req/s（混合约 40 写 req/s），尚未找到异步写链路容量上限。
+- 复现：`bash test/overall-stress-testing/scripts/run_all.sh`；锁专项对比复现命令见 `backend/docs/distributed-lock/redis-vs-mini-etcd.md` 与 `backend/docs/lock-e2e/redis-vs-mini-etcd-e2e.md`。
 
 ---
 
@@ -519,6 +602,15 @@ MQ_PASSWORD=password123
 JWT_SECRET=tiktok-feedsystem-secret-key-123456
 
 APP_ENV=dev
+
+# 分布式锁后端：redis（默认）或 etcd；切换后重建 backend-api / backend-worker 即可，无需重建镜像
+LOCK_BACKEND=redis
+# LOCK_BACKEND=etcd 时生效（mini-etcd 要求 mTLS）
+ETCD_ADDRS=minietcd-1:10001,minietcd-2:10002,minietcd-3:10003
+ETCD_CERT_FILE=/app/etcd-certs/node1.crt
+ETCD_KEY_FILE=/app/etcd-certs/node1.key
+ETCD_CA_FILE=/app/etcd-certs/ca.crt
+ETCD_CALL_TIMEOUT=3s
 ```
 
 此外，`backend/configs/.env.dev` 被 `.gitignore` 忽略，但 `config.LoadConfig()` 默认要求该文件存在，Dockerfile 也会将 `backend/configs/` 复制进镜像。首次克隆后先创建：
@@ -528,6 +620,9 @@ cp backend/configs/.env.example backend/configs/.env.dev
 ```
 
 > Compose 的 `env_file: .env.docker` 会注入同名环境变量；`godotenv.Load` 不会覆盖已存在的环境变量，因此容器内以 `.env.docker` 为准。本地开发直接运行 Go 时，则需要编辑 `.env.dev`，把 `mysql` / `redis` / `rabbitmq` 改成 `127.0.0.1`，并保证密码与 Compose 一致。
+>
+> 如需使用 mini-etcd 锁后端：先启动自研 mini-etcd 三节点集群（默认网络 `mini-etcd_minietcd-net`），将 `.env.docker` 中 `LOCK_BACKEND` 改为 `etcd`，再执行
+> `docker compose -f docker-compose.yml -f docker-compose.etcd.yml up -d`。`docker-compose.etcd.yml` 负责挂载 `../mini-etcd/certs` 证书并加入网络；镜像构建通过 compose `additional_contexts` 注入同级 `../mini-etcd` 源码。默认启动与整体压测均使用 `LOCK_BACKEND=redis`。
 
 ### 7.3 第二步：构建前端
 
@@ -690,6 +785,7 @@ tiktok_feedsystem/
 │   │   ├── infra/
 │   │   │   ├── cache/                # Redis 封装、Lua 脚本、限流
 │   │   │   ├── database/             # MySQL 连接、迁移
+│   │   │   ├── lock/                 # Locker 接口、factory、Redis / mini-etcd 实现、微基准测试
 │   │   │   ├── mq/                   # RabbitMQ、DLX、消费者、幂等
 │   │   │   ├── ratelimit/            # 限流中间件
 │   │   │   └── sse/                  # Hub、Redis Pub/Sub 订阅器
@@ -702,6 +798,9 @@ tiktok_feedsystem/
 │   │   ├── .env.example              # 配置模板
 │   │   └── .env.dev                  # 本地开发配置（gitignore）
 │   ├── docs/                         # Swagger 生成文件
+│   │   ├── distributed-lock/         # 锁层微基准对比报告与原始数据
+│   │   ├── lock-e2e/                 # 端到端锁压测对比报告与原始数据
+│   │   └── overall-stress/           # 项目级整体压测分析报告
 │   ├── assets/                       # 内置静态资源 + 用户上传目录
 │   └── dockerfile                    # 多阶段构建 api / worker
 ├── frontend/
@@ -717,9 +816,13 @@ tiktok_feedsystem/
 │   │   └── views/                    # Feed、VideoPlay、Publish、Message、Notification、Search、UserProfile、Login
 │   ├── vite.config.js                # 开发代理
 │   └── package.json
+├── test/
+│   ├── stress/                       # 端到端锁压测脚本 lock_e2e.js、k6 结果与说明
+│   └── overall-stress-testing/       # 项目级整体压测章程、脚本（seed/token/reset/run_all）与结果
 ├── docker-compose.yml                # 6 个服务编排与健康检查
-├── nginx.conf                        # 前端托管、API / SSE / 上传 / Swagger 路由
-├── .env.docker                       # Compose 环境变量（开发默认值）
+├── docker-compose.etcd.yml           # 叠加编排：挂载 mini-etcd 证书并加入其网络
+├── nginx.conf                        # 前端托管、API（upstream keepalive）/ SSE / 上传 / Swagger 路由
+├── .env.docker                       # Compose 环境变量（开发默认值，含 LOCK_BACKEND / ETCD_*）
 └── README.md
 ```
 
@@ -729,7 +832,7 @@ tiktok_feedsystem/
 
 ### 10.1 测试覆盖
 
-当前仓库包含 **15 个测试文件、129 个 `Test` 函数**，覆盖：
+当前仓库包含 **17 个测试文件、129 个 `Test` 函数和 7 个锁层 `Benchmark`**，覆盖：
 
 - JWT 签发 / 解析 / 非法算法拒绝。
 - 用户注册、登录、Refresh Token 轮换、改密。
@@ -738,6 +841,7 @@ tiktok_feedsystem/
 - 通知状态机：active 去重、取消历史、乱序互动复核、未读数回填。
 - 分片上传：会话校验、分片落盘、合并 SHA-256、幂等补偿、GC。
 - 关注 / 粉丝缓存与批量关系查询。
+- 分布式锁：Redis 实现（`SETNX` + token 校验 Lua、禁用降级）与 mini-etcd 适配层的 Lock/Unlock 语义、token 幂等释放；`internal/infra/lock/*_bench_test.go` 提供多 key 无竞争、单 key 高竞争、Redis PING / mini-etcd Get 基线与降级路径的微基准。
 
 测试使用 **miniredis** 替代真实 Redis、**SQLite** 替代 MySQL，无需启动外部依赖：
 
@@ -762,6 +866,16 @@ go test ./...
 - 错误在 service 层转换为稳定业务错误，handler 映射为 HTTP 状态码；内部错误只写日志，不把底层细节返回给前端。
 - 所有写路径都考虑幂等：点赞唯一索引、通知 `uk_active`、MQ `event_id`、评论删除在事务内级联且可重复执行、分片重传覆盖。
 
+### 10.4 压测体系
+
+| 层级 | 位置 | 方法 | 关键结论（4 vCPU + 8GB VMware 单机环境） |
+| --- | --- | --- | --- |
+| 锁层微基准 | `backend/internal/infra/lock/*_bench_test.go` | Go `-bench`，`-cpu=1,4,8,16`，`-count=3` 取中位数 | 16 并发无竞争 Redis 吞吐为 mini-etcd 的 55.5×；单 key 竞争 Lock p50 相差 130×；mini-etcd 完整锁周期需 3 次 Raft 写 |
+| 端到端锁压测 | `test/stress/lock_e2e.js` | k6，16 VU × 30s，分片上传接口，multi / single 两种模式 | 无竞争 mini-etcd 吞吐 1/4.87、avg 4.87×；单 key 竞争吞吐 1/6.04、p95 1.24s vs Redis 258.97ms；全部 `unexpected_errors=0` |
+| 项目级整体压测 | `test/overall-stress-testing/` | k6 读混合 / 冷缓存 / 异步写 / 混合旅程，同步采集 docker stats、MQ 队列与 DB 计数 | 读 20 VU 达 1,129.19 req/s（p95 81.73ms），MySQL 为第一瓶颈；异步写 p95 < 9ms、队列积压峰值 1、DLQ 0；DB 增量与发送量逐条一致 |
+
+三套压测的原始数据、测试局限与复现命令分别见 `backend/docs/distributed-lock/redis-vs-mini-etcd.md`、`backend/docs/lock-e2e/redis-vs-mini-etcd-e2e.md`、`backend/docs/overall-stress/overall-stress-test-report.md` 与 `test/overall-stress-testing/README.md`。
+
 ---
 
 ## 11. 设计权衡与后续演进
@@ -771,6 +885,8 @@ go test ./...
 | Redis Pub/Sub 推送 SSE | 实现简单、延迟低，适合在线通知 | 若要求消息不丢，可换 Redis Streams / Kafka，消费位点持久化 |
 | SSE 慢客户端丢弃消息 | 避免单个连接阻塞全局；通知已落库可回补 | 增加客户端 ACK + 断线重连后按游标补拉 |
 | 本地文件存储 | 部署简单，Nginx 原生 Range 支持 | 迁移 OSS / MinIO，配合 CDN 与图片 / 视频处理服务 |
+| 分布式锁默认 Redis，mini-etcd 可切换 | Redis 亚毫秒级延迟、高吞吐，适合高频短临界区；mini-etcd 提供强一致语义但单次锁周期 3 次 Raft 写，实测吞吐远低于 Redis | 对强一致要求高、低 QPS 的场景通过 `LOCK_BACKEND=etcd` 切换；超高要求可引入 fencing token |
+| Nginx upstream + `resolve` + keepalive | 兼顾 Docker 容器重建后的动态 DNS 与连接复用，避免高并发下 `TIME_WAIT` 耗尽临时端口导致 502 | 多实例后端可改用服务发现/负载均衡器，保留连接池配置 |
 | 规则化 Feed 排序 | 最新、热度、点赞、关注、标签五条路径清晰可控 | 引入特征工程、向量召回、粗排 / 精排，做个性化推荐 |
 | 单 MySQL 实例 | 当前规模下事务与一致性简单 | 读写分离、分库分表、热点计数拆分、Outbox 表保证 MQ 与 DB 一致性 |
 | Redis 缓存 + TTL 自愈 | 降低数据库压力，故障时可回源 | 增加缓存预热、热点探测、多级缓存（本地 + Redis） |
@@ -797,6 +913,9 @@ go test ./...
 - [ ] 将 `STORAGE_ROOT` 挂载到独立数据盘或对象存储，定期备份 MySQL 与上传资源。
 - [ ] 为 Nginx / API / Worker 增加进程级监控与告警：QPS、P95、5xx、MQ 积压、Redis 连接数、慢 SQL。
 - [ ] 根据压测结果调整限流阈值、连接池大小、SSE 连接上限与 Worker 并发数。
+- [ ] 压测基线来自 4 vCPU + 8GB VMware 虚拟机单机全栈（客户端与所有服务同机、单轮 15s 采样、DEBUG 日志未关闭），生产容量需在目标硬件上按 `test/overall-stress-testing/` 流程重新测定。
+- [ ] 确认 `LOCK_BACKEND` 选择：默认 `redis`；若切 `etcd`，需准备 mini-etcd 三节点集群、mTLS 证书与 `docker-compose.etcd.yml` 叠加编排，并接受持锁期间自动续租的语义差异。
+- [ ] 生产开启 INFO 日志级别（关闭 DEBUG），避免日志序列化/写入占用 CPU 与磁盘；保留 `nginx.conf` 的 upstream keepalive 配置，防止高并发下临时端口耗尽再次出现 502。
 
 ---
 
