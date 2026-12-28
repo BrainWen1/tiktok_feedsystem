@@ -6,6 +6,7 @@ import (
 	"errors"
 	"feedsystem/internal/dto"
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
 	"feedsystem/internal/utils/file"
@@ -36,10 +37,11 @@ type VideoService struct {
 	UserService *UserService
 	cache       *cache.RedisCache
 	LikeService *LikeService
+	locker      lock.Locker
 }
 
-func NewVideoService(videoRepo *repo.VideoRepo, userService *UserService, cache *cache.RedisCache, likeService *LikeService) *VideoService {
-	return &VideoService{VideoRepo: videoRepo, UserService: userService, cache: cache, LikeService: likeService}
+func NewVideoService(videoRepo *repo.VideoRepo, userService *UserService, cache *cache.RedisCache, likeService *LikeService, locker lock.Locker) *VideoService {
+	return &VideoService{VideoRepo: videoRepo, UserService: userService, cache: cache, LikeService: likeService, locker: locker}
 }
 
 // UploadVideo 处理视频上传逻辑。
@@ -282,7 +284,7 @@ func (s *VideoService) getDetail(ctx context.Context, vid uint) (*model.Video, e
 		//缓存未命中，加分布式锁防止缓存击穿
 		lockKey := fmt.Sprintf("lock:%d", vid)
 		lockCtx, lockCancel := context.WithTimeout(ctx, videoLockWaitTimeout)
-		token, locked, lockErr := s.cache.Lock(lockCtx, lockKey, videoLockTTL)
+		token, locked, lockErr := s.locker.Lock(lockCtx, lockKey, videoLockTTL)
 		lockCancel()
 
 		if lockErr == nil && locked {
@@ -293,7 +295,7 @@ func (s *VideoService) getDetail(ctx context.Context, vid uint) (*model.Video, e
 				// 并追加短超时兜底，避免 Redis 抖动时 Unlock 长时间阻塞请求返回。
 				unlockCtx, unlockCancel := context.WithTimeout(context.WithoutCancel(ctx), videoUnlockTimeout)
 				defer unlockCancel()
-				if err := s.cache.Unlock(unlockCtx, lockKey, token); err != nil {
+				if err := s.locker.Unlock(unlockCtx, lockKey, token); err != nil {
 					logger.Ctx(ctx).Error("unlock failed", logger.String("key", lockKey), logger.Err(err))
 				}
 			}()

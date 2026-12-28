@@ -2,8 +2,6 @@ package cache
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -60,10 +58,15 @@ func (r *RedisCache) Close() error {
 	return r.client.Close()
 }
 
-// Ping检查Redis连接是否正常
+// Ping 检查Redis连接是否正常
 func (r *RedisCache) Ping(ctx context.Context) error {
 	_, err := r.client.Ping(ctx).Result()
 	return err
+}
+
+// Client 返回底层 Redis 客户端实例，用于执行高级操作
+func (r *RedisCache) Client() *redis.Client {
+	return r.client
 }
 
 // Get获取缓存值
@@ -233,49 +236,6 @@ func (c *RedisCache) CleanAllUserRefresh(ctx context.Context, userID uint) error
 		return fmt.Errorf("delete refresh tokens for user %d: %w", userID, err)
 	}
 	return nil
-}
-
-// 工具函数：randToken 生成随机token字符串
-func randToken(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
-// Lock 尝试获取分布式锁，返回锁的token和是否成功获取锁
-func (c *RedisCache) Lock(ctx context.Context, key string, ttl time.Duration) (string, bool, error) {
-	if !c.IsEnabled() {
-		return "", false, nil // 缓存禁用，不加锁，由上层直接回源数据库
-	}
-	// 生成随机token作为锁的值
-	token, err := randToken(16)
-	if err != nil {
-		return "", false, err
-	}
-	// 尝试使用SETNX命令设置锁，成功则返回token和true，失败则返回false
-	ok, err := c.client.SetNX(ctx, key, token, ttl).Result()
-	return token, ok, err
-}
-
-// unlockScript 是一个Lua脚本，用于在释放锁时检查锁的值是否与token匹配，如果匹配则删除锁，否则不做任何操作
-var unlockScript = redis.NewScript(`
-if redis.call("GET", KEYS[1]) == ARGV[1] then
-  return redis.call("DEL", KEYS[1])
-else
-  return 0
-end
-`)
-
-// Unlock 释放分布式锁，只有当锁的值与token匹配时才会释放锁
-func (c *RedisCache) Unlock(ctx context.Context, key string, token string) error {
-	if !c.IsEnabled() {
-		return nil // 缓存禁用，跳过解锁
-	}
-	// 使用Lua脚本原子性地检查锁的值是否与token匹配，如果匹配则删除锁，否则不做任何操作
-	_, err := unlockScript.Run(ctx, c.client, []string{key}, token).Result()
-	return err
 }
 
 // AddToSet 将元素添加到Redis集合中

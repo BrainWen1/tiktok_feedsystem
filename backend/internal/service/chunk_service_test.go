@@ -13,6 +13,7 @@ import (
 
 	"feedsystem/internal/config"
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
 	fileutil "feedsystem/internal/utils/file"
@@ -35,7 +36,7 @@ func setupChunkService(t *testing.T) (*ChunkService, *miniredis.Miniredis, strin
 	redisCache := cache.NewRedisCache(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = redisCache.Close() })
 
-	return NewChunkService(repo.NewChunkRepo(redisCache)), mr, root
+	return NewChunkService(repo.NewChunkRepo(redisCache), lock.NewRedisLocker(redisCache)), mr, root
 }
 
 func TestChunkServiceUploadAndMerge(t *testing.T) {

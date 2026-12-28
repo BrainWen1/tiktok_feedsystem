@@ -47,6 +47,10 @@ const (
 	userTokenEpochPrefix = "auth:token_epoch:"
 	// refreshUsedPrefix 已使用的 refresh token 前缀，用于防止 refresh token 重放攻击，Redis 数据结构为 String，value 为用户 ID。
 	refreshUsedPrefix = "refresh_used:"
+	// chunkSessionKeyPrefix 分片上传会话前缀，Redis 数据结构为 String，value 为会话 JSON。
+	chunkSessionKeyPrefix = "chunk:upload:"
+	// chunkSessionLockPrefix 分片上传会话锁前缀，Redis 数据结构为 String（SETNX + token）。
+	chunkSessionLockPrefix = "chunk:lock:"
 )
 
 const (
@@ -173,4 +177,14 @@ func UserTokenEpochKey(userID uint) string {
 // RefreshUsedKey 返回已使用的 refresh token 的 Redis key，用于防止 refresh token 重放攻击。
 func RefreshUsedKey(hashedToken string) string {
 	return fmt.Sprintf("%s%s", refreshUsedPrefix, hashedToken)
+}
+
+// ChunkSessionKey 返回分片上传会话的 Redis key。
+func ChunkSessionKey(uploadID string) string {
+	return fmt.Sprintf("%s%s", chunkSessionKeyPrefix, uploadID)
+}
+
+// ChunkSessionLockKey 返回分片上传会话锁的 Redis key。
+func ChunkSessionLockKey(uploadID string) string {
+	return fmt.Sprintf("%s%s", chunkSessionLockPrefix, uploadID)
 }

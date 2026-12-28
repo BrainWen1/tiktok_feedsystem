@@ -4,6 +4,7 @@ import (
 	"context"
 	"feedsystem/internal/dto"
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/infra/mq"
 	infra "feedsystem/internal/infra/sse"
 	"feedsystem/internal/model"
@@ -41,9 +42,12 @@ type NotificationService struct {
 	// 避免“点赞→取消”两条异步消息乱序时给已取消的互动发通知。
 	likeRepo   *repo.LikeRepo
 	socialRepo *repo.SocialRepo
+	locker     lock.Locker
 }
 
-func NewNotificationService(redisCache *cache.RedisCache, notificationRepo *repo.NotificationRepo, videoRepo *repo.VideoRepo, commentRepo *repo.CommentRepo, likeRepo *repo.LikeRepo, socialRepo *repo.SocialRepo) *NotificationService {
+func NewNotificationService(redisCache *cache.RedisCache, notificationRepo *repo.NotificationRepo,
+	videoRepo *repo.VideoRepo, commentRepo *repo.CommentRepo, likeRepo *repo.LikeRepo,
+	socialRepo *repo.SocialRepo, locker lock.Locker) *NotificationService {
 	return &NotificationService{
 		redisCache:       redisCache,
 		notificationRepo: notificationRepo,
@@ -51,6 +55,7 @@ func NewNotificationService(redisCache *cache.RedisCache, notificationRepo *repo
 		commentRepo:      commentRepo,
 		likeRepo:         likeRepo,
 		socialRepo:       socialRepo,
+		locker:           locker,
 	}
 }
 
@@ -260,11 +265,11 @@ func (s *NotificationService) cancelNotification(ctx context.Context, actorID, r
 // 返回 locked=false 表示锁不可用或竞争激烈，此时调用方继续执行，
 // 由 uk_active 唯一索引保证不会产生重复的 active 通知。
 func (s *NotificationService) acquireNotificationLock(ctx context.Context, key string) (string, bool) {
-	if s.redisCache == nil || !s.redisCache.IsEnabled() {
+	if s.locker == nil {
 		return "", false
 	}
 	for attempt := 1; attempt <= notificationLockAttempts; attempt++ {
-		token, ok, err := s.redisCache.Lock(ctx, key, notificationLockTTL)
+		token, ok, err := s.locker.Lock(ctx, key, notificationLockTTL)
 		if err != nil {
 			logger.Ctx(ctx).Error("acquire notification lock failed", logger.String("key", key), logger.Err(err))
 			return "", false
@@ -287,12 +292,12 @@ func (s *NotificationService) acquireNotificationLock(ctx context.Context, key s
 
 // releaseNotificationLock 释放分布式锁。释放动作不受上层请求取消影响。
 func (s *NotificationService) releaseNotificationLock(ctx context.Context, key, token string) {
-	if token == "" || s.redisCache == nil {
+	if token == "" || s.locker == nil {
 		return
 	}
 	unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	if err := s.redisCache.Unlock(unlockCtx, key, token); err != nil {
+	if err := s.locker.Unlock(unlockCtx, key, token); err != nil {
 		logger.Ctx(ctx).Error("release notification lock failed", logger.String("key", key), logger.Err(err))
 	}
 }

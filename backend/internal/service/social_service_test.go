@@ -12,6 +12,7 @@ import (
 
 	"feedsystem/internal/dto"
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
 
@@ -59,6 +60,7 @@ func setupSocialService(t *testing.T) (*SocialService, *gorm.DB, *cache.RedisCac
 		repo.NewCommentRepo(db),
 		repo.NewLikeRepo(db),
 		repo.NewSocialRepo(db),
+		lock.NewRedisLocker(redisCache),
 	)
 	svc := NewSocialService(repo.NewSocialRepo(db), redisCache, userService, notificationService)
 	return svc, db, redisCache, mr

@@ -12,6 +12,7 @@ import (
 	"feedsystem/internal/config"
 	"feedsystem/internal/infra/cache"
 	"feedsystem/internal/infra/database"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/infra/mq"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
@@ -107,8 +108,12 @@ func run() error {
 	}
 	logger.Info("redis connected")
 
+	// 初始化分布式锁（worker 只用到通知业务键锁）
+	redisLocker := lock.NewRedisLocker(redisCache)
+	defer redisLocker.Close()
+
 	// 初始化Service
-	notificationService := service.NewNotificationService(redisCache, notificationRepo, videoRepo, commentRepo, likeRepo, socialRepo)
+	notificationService := service.NewNotificationService(redisCache, notificationRepo, videoRepo, commentRepo, likeRepo, socialRepo, redisLocker)
 
 	// 信号监听：SIGINT/SIGTERM 触发优雅退出
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
