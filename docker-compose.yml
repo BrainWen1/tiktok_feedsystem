@@ -64,6 +64,8 @@ services:
   backend-api:
     build:
       context: ./backend
+      additional_contexts:
+        mini_etcd: ../mini-etcd
     command: ["./api"]
     env_file:
       - .env.docker # 直接读取 .env.docker 文件里的环境变量
@@ -87,6 +89,8 @@ services:
   backend-worker:
     build:
       context: ./backend
+      additional_contexts:
+        mini_etcd: ../mini-etcd
     command: ["./worker"]
     env_file:
       - .env.docker # 直接读取 .env.docker 文件里的环境变量

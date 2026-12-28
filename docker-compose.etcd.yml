@@ -1,0 +1,30 @@
+# 测试 etcd 分布式锁时的叠加编排文件：
+#   docker compose -f docker-compose.yml -f docker-compose.etcd.yml up -d
+#   切换锁后端后建议重启 nginx（刷新后端容器 DNS 缓存）：
+#   docker compose -f docker-compose.yml -f docker-compose.etcd.yml restart nginx
+#
+# 前置条件：
+#   1. 已用 mini-etcd 自身的 compose 启动 minietcd-1/2/3（默认网络 mini-etcd_minietcd-net）；
+#   2. 本机存在 ../mini-etcd/certs（可通过 ETCD_CERTS_DIR 覆盖）。
+#
+# 需要同时把 .env.docker 里的 LOCK_BACKEND 改为 etcd。
+
+services:
+  backend-api:
+    volumes:
+      - ${ETCD_CERTS_DIR:-../mini-etcd/certs}:/app/etcd-certs:ro
+    networks:
+      - default
+      - minietcd
+
+  backend-worker:
+    volumes:
+      - ${ETCD_CERTS_DIR:-../mini-etcd/certs}:/app/etcd-certs:ro
+    networks:
+      - default
+      - minietcd
+
+networks:
+  minietcd:
+    external: true
+    name: ${MINI_ETCD_NETWORK:-mini-etcd_minietcd-net}
