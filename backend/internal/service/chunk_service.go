@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
 	"feedsystem/internal/utils/file"
@@ -71,11 +73,15 @@ var (
 // ChunkService 分片上传业务层，缓存、校验、合并逻辑放这里。
 // 存储路径统一由 utils/file 根据 config.AppConfig.StorageRoot 推导。
 type ChunkService struct {
-	repo *repo.ChunkRepo
+	repo   *repo.ChunkRepo
+	locker lock.Locker
 }
 
-func NewChunkService(repo *repo.ChunkRepo) *ChunkService {
-	return &ChunkService{repo: repo}
+func NewChunkService(repo *repo.ChunkRepo, locker lock.Locker) *ChunkService {
+	return &ChunkService{
+		repo:   repo,
+		locker: locker,
+	}
 }
 
 // CreateUploadSession 创建上传会话。
@@ -443,7 +449,7 @@ func (s *ChunkService) getOwnedSession(ctx context.Context, accountID uint, uplo
 func (s *ChunkService) acquireLock(ctx context.Context, uploadID string, ttl time.Duration) (string, error) {
 	deadline := time.Now().Add(chunkLockWait)
 	for {
-		token, ok, err := s.repo.LockSession(ctx, uploadID, ttl)
+		token, ok, err := s.locker.Lock(ctx, cache.ChunkSessionLockKey(uploadID), ttl)
 		if err != nil {
 			return "", fmt.Errorf("lock upload session: %w", err)
 		}
@@ -465,7 +471,7 @@ func (s *ChunkService) acquireLock(ctx context.Context, uploadID string, ttl tim
 func (s *ChunkService) releaseLock(uploadID, token string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := s.repo.UnlockSession(ctx, uploadID, token); err != nil {
+	if err := s.locker.Unlock(ctx, cache.ChunkSessionLockKey(uploadID), token); err != nil {
 		logger.Warn("release upload session lock failed",
 			logger.Err(err), logger.String("upload_id", uploadID))
 	}

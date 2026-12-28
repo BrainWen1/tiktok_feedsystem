@@ -10,6 +10,7 @@ import (
 
 	"feedsystem/internal/dto"
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/infra/mq"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
@@ -58,12 +59,13 @@ func setupCommentService(t *testing.T) (*CommentService, *gorm.DB, *cache.RedisC
 	commentRepo := repo.NewCommentRepo(db)
 	videoRepo := repo.NewVideoRepo(db)
 	userService := NewUserService(repo.NewUserRepo(db), redisCache)
-	notificationService := NewNotificationService(redisCache, repo.NewNotificationRepo(db), videoRepo, commentRepo, repo.NewLikeRepo(db), repo.NewSocialRepo(db))
+	redisLocker := lock.NewRedisLocker(redisCache)
+	notificationService := NewNotificationService(redisCache, repo.NewNotificationRepo(db), videoRepo, commentRepo, repo.NewLikeRepo(db), repo.NewSocialRepo(db), redisLocker)
 
 	// NewLikeMQ(nil) / NewCommentMQ(nil) 返回 ErrMQDisabled 与已禁用的合法实例。
 	likeMQ, _ := mq.NewLikeMQ(nil)
 	likeService := NewLikeService(repo.NewLikeRepo(db), likeMQ, userService, notificationService, redisCache)
-	videoService := NewVideoService(videoRepo, userService, redisCache, likeService)
+	videoService := NewVideoService(videoRepo, userService, redisCache, likeService, redisLocker)
 	likeService.SetVideoDetailer(videoService)
 
 	commentMQ, _ := mq.NewCommentMQ(nil)

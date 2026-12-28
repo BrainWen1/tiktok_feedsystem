@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/infra/mq"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
@@ -52,6 +53,7 @@ func setupNotificationStateMachine(t *testing.T) (*NotificationService, *gorm.DB
 		repo.NewCommentRepo(db),
 		repo.NewLikeRepo(db),
 		repo.NewSocialRepo(db),
+		lock.NewRedisLocker(redisCache),
 	)
 	return svc, db, mr
 }

@@ -1,0 +1,150 @@
+
+         /\      Grafana   /‾‾/  
+    /\  /  \     |\  __   /  /   
+   /  \/    \    | |/ /  /   ‾‾\ 
+  /          \   |   (  |  (‾)  |
+ / __________ \  |_|\_\  \_____/ 
+
+
+     execution: local
+        script: test/stress/lock_e2e.js
+        output: -
+
+     scenarios: (100.00%) 1 scenario, 16 max VUs, 45s max duration (incl. graceful stop):
+              * lock_e2e: 16 looping VUs for 30s (gracefulStop: 15s)
+
+
+running (01.0s), 16/16 VUs, 43 complete and 0 interrupted iterations
+lock_e2e   [   3% ] 16 VUs  00.9s/30s
+
+running (02.0s), 16/16 VUs, 84 complete and 0 interrupted iterations
+lock_e2e   [   6% ] 16 VUs  01.9s/30s
+
+running (03.0s), 16/16 VUs, 129 complete and 0 interrupted iterations
+lock_e2e   [  10% ] 16 VUs  02.9s/30s
+
+running (04.0s), 16/16 VUs, 163 complete and 0 interrupted iterations
+lock_e2e   [  13% ] 16 VUs  03.9s/30s
+
+running (05.0s), 16/16 VUs, 198 complete and 0 interrupted iterations
+lock_e2e   [  16% ] 16 VUs  04.9s/30s
+
+running (06.0s), 16/16 VUs, 236 complete and 0 interrupted iterations
+lock_e2e   [  20% ] 16 VUs  05.9s/30s
+
+running (07.0s), 16/16 VUs, 277 complete and 0 interrupted iterations
+lock_e2e   [  23% ] 16 VUs  06.9s/30s
+
+running (08.0s), 16/16 VUs, 315 complete and 0 interrupted iterations
+lock_e2e   [  26% ] 16 VUs  07.9s/30s
+
+running (09.0s), 16/16 VUs, 349 complete and 0 interrupted iterations
+lock_e2e   [  30% ] 16 VUs  08.9s/30s
+
+running (10.0s), 16/16 VUs, 396 complete and 0 interrupted iterations
+lock_e2e   [  33% ] 16 VUs  09.9s/30s
+
+running (11.0s), 16/16 VUs, 433 complete and 0 interrupted iterations
+lock_e2e   [  36% ] 16 VUs  10.9s/30s
+
+running (12.0s), 16/16 VUs, 475 complete and 0 interrupted iterations
+lock_e2e   [  40% ] 16 VUs  11.9s/30s
+
+running (13.0s), 16/16 VUs, 514 complete and 0 interrupted iterations
+lock_e2e   [  43% ] 16 VUs  12.9s/30s
+
+running (14.0s), 16/16 VUs, 547 complete and 0 interrupted iterations
+lock_e2e   [  46% ] 16 VUs  13.9s/30s
+
+running (15.0s), 16/16 VUs, 587 complete and 0 interrupted iterations
+lock_e2e   [  50% ] 16 VUs  14.9s/30s
+
+running (16.0s), 16/16 VUs, 630 complete and 0 interrupted iterations
+lock_e2e   [  53% ] 16 VUs  15.9s/30s
+
+running (17.0s), 16/16 VUs, 685 complete and 0 interrupted iterations
+lock_e2e   [  56% ] 16 VUs  16.9s/30s
+
+running (18.0s), 16/16 VUs, 733 complete and 0 interrupted iterations
+lock_e2e   [  60% ] 16 VUs  17.9s/30s
+
+running (19.0s), 16/16 VUs, 785 complete and 0 interrupted iterations
+lock_e2e   [  63% ] 16 VUs  18.9s/30s
+
+running (20.0s), 16/16 VUs, 838 complete and 0 interrupted iterations
+lock_e2e   [  66% ] 16 VUs  19.9s/30s
+
+running (21.0s), 16/16 VUs, 887 complete and 0 interrupted iterations
+lock_e2e   [  70% ] 16 VUs  20.9s/30s
+
+running (22.0s), 16/16 VUs, 935 complete and 0 interrupted iterations
+lock_e2e   [  73% ] 16 VUs  21.9s/30s
+
+running (23.0s), 16/16 VUs, 978 complete and 0 interrupted iterations
+lock_e2e   [  76% ] 16 VUs  22.9s/30s
+
+running (24.0s), 16/16 VUs, 1021 complete and 0 interrupted iterations
+lock_e2e   [  80% ] 16 VUs  23.9s/30s
+
+running (25.0s), 16/16 VUs, 1072 complete and 0 interrupted iterations
+lock_e2e   [  83% ] 16 VUs  24.9s/30s
+
+running (26.0s), 16/16 VUs, 1110 complete and 0 interrupted iterations
+lock_e2e   [  86% ] 16 VUs  25.9s/30s
+
+running (27.0s), 16/16 VUs, 1163 complete and 0 interrupted iterations
+lock_e2e   [  90% ] 16 VUs  26.9s/30s
+
+running (28.0s), 16/16 VUs, 1209 complete and 0 interrupted iterations
+lock_e2e   [  93% ] 16 VUs  27.9s/30s
+
+running (29.0s), 16/16 VUs, 1260 complete and 0 interrupted iterations
+lock_e2e   [  96% ] 16 VUs  28.9s/30s
+
+running (30.0s), 16/16 VUs, 1311 complete and 0 interrupted iterations
+lock_e2e   [ 100% ] 16 VUs  29.9s/30s
+
+
+  █ THRESHOLDS 
+
+    checks
+    ✓ 'rate>0.99' rate=100.00%
+
+    unexpected_errors
+    ✓ 'rate==0' rate=0.00%
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 1331    43.71974/s
+    checks_succeeded...: 100.00% 1331 out of 1331
+    checks_failed......: 0.00%   0 out of 1331
+
+    ✓ upload succeeded or lock busy
+
+    CUSTOM
+    unexpected_errors..............: 0.00%  0 out of 1331
+    upload_duration................: avg=362.11ms min=21.63ms med=191.61ms max=2.78s p(90)=897.39ms p(95)=1.24s p(99)=1.92s
+    upload_ok......................: 1331   43.71974/s
+
+    HTTP
+    http_req_duration..............: avg=361.09ms min=1.36ms  med=189.41ms max=2.78s p(90)=895.79ms p(95)=1.24s p(99)=1.92s
+      { expected_response:true }...: avg=361.09ms min=1.36ms  med=189.41ms max=2.78s p(90)=895.79ms p(95)=1.24s p(99)=1.92s
+    http_req_failed................: 0.00%  0 out of 1335
+    http_reqs......................: 1335   43.85113/s
+
+    EXECUTION
+    iteration_duration.............: avg=362.58ms min=22.15ms med=191.8ms  max=2.78s p(90)=897.91ms p(95)=1.24s p(99)=1.92s
+    iterations.....................: 1331   43.71974/s
+    vus............................: 16     min=16        max=16
+    vus_max........................: 16     min=16        max=16
+
+    NETWORK
+    data_received..................: 405 kB 13 kB/s
+    data_sent......................: 581 kB 19 kB/s
+
+
+
+
+running (30.4s), 00/16 VUs, 1331 complete and 0 interrupted iterations
+lock_e2e ✓ [ 100% ] 16 VUs  30s

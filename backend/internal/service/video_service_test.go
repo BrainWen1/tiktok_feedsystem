@@ -10,6 +10,7 @@ import (
 
 	"feedsystem/internal/dto"
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
 
@@ -49,7 +50,7 @@ func setupVideoService(t *testing.T) (*VideoService, *gorm.DB, *miniredis.Minire
 
 	userService := NewUserService(repo.NewUserRepo(db), redisCache)
 	likeService := NewLikeService(repo.NewLikeRepo(db), nil, userService, nil, redisCache)
-	videoService := NewVideoService(repo.NewVideoRepo(db), userService, redisCache, likeService)
+	videoService := NewVideoService(repo.NewVideoRepo(db), userService, redisCache, likeService, lock.NewRedisLocker(redisCache))
 	return videoService, db, mr
 }
 

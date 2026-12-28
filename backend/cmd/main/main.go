@@ -15,6 +15,7 @@ import (
 	"feedsystem/internal/handler/middleware"
 	"feedsystem/internal/infra/cache"
 	"feedsystem/internal/infra/database"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/infra/mq"
 	infra "feedsystem/internal/infra/sse"
 	"feedsystem/internal/model"
@@ -118,6 +119,20 @@ func main() {
 		logger.Info("redis connected", logger.Bool("cache_enabled", true))
 	}
 
+	// Locker：按 LOCK_BACKEND 选择 Redis 或 mini-etcd 实现（默认 redis）
+	locker, err := lock.NewLocker(config.AppConfig.Lock_backend, redisCache, lock.EtcdConfig{
+		Addrs:       config.AppConfig.Etcd_addrs,
+		CertFile:    config.AppConfig.Etcd_cert_file,
+		KeyFile:     config.AppConfig.Etcd_key_file,
+		CAFile:      config.AppConfig.Etcd_ca_file,
+		CallTimeout: config.AppConfig.Etcd_call_timeout,
+	})
+	if err != nil {
+		logger.Fatal("failed to initialize locker", logger.String("backend", config.AppConfig.Lock_backend), logger.Err(err))
+	}
+	defer locker.Close()
+	logger.Info("locker initialized", logger.String("backend", config.AppConfig.Lock_backend))
+
 	// RabbitMQ
 	rmq, err := mq.ConnectRabbitMQWithRetry(6) // 尝试连接 RabbitMQ，失败时按指数退避重试，最多重试5次（2s, 4s, 8s，10s，10s，10s）
 	if err != nil {
@@ -137,7 +152,7 @@ func main() {
 
 	// 分片上传垃圾回收：定期删除超过 24h 未完成合并的 chunks/{upload_id}，
 	// 并同步清理 Redis 会话。多实例同时运行也安全（删除操作幂等）。
-	chunkService := service.NewChunkService(repo.NewChunkRepo(redisCache))
+	chunkService := service.NewChunkService(repo.NewChunkRepo(redisCache), locker)
 	go chunkService.RunGarbageCollector(ctx, time.Hour)
 
 	// 启用 SSE 订阅器，监听 Redis Pub/Sub 的 SSE 推送频道
@@ -145,7 +160,7 @@ func main() {
 	hub.StartSSESubscriber(ctx, redisCache)
 
 	// 设置路由
-	r := router.SetupRouter(db, redisCache, rmq, authMiddleware, hub)
+	r := router.SetupRouter(db, redisCache, rmq, authMiddleware, hub, locker)
 
 	// Swagger UI 路由：访问 /swagger/index.html
 	// 文档由 swag init 生成到 backend/docs，修改接口注释后需重新生成

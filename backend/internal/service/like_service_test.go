@@ -11,6 +11,7 @@ import (
 
 	"feedsystem/internal/dto"
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/infra/mq"
 	"feedsystem/internal/model"
 	"feedsystem/internal/repo"
@@ -88,6 +89,7 @@ func setupLikeService(t *testing.T) (*LikeService, *gorm.DB, *cache.RedisCache, 
 		repo.NewCommentRepo(db),
 		repo.NewLikeRepo(db),
 		repo.NewSocialRepo(db),
+		lock.NewRedisLocker(redisCache),
 	)
 	userService := NewUserService(repo.NewUserRepo(db), redisCache)
 	svc := NewLikeService(repo.NewLikeRepo(db), likeMQ, userService, notificationService, redisCache)

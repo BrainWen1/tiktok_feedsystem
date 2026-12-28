@@ -5,6 +5,7 @@ import (
 	"feedsystem/internal/handler"
 	"feedsystem/internal/handler/middleware"
 	"feedsystem/internal/infra/cache"
+	"feedsystem/internal/infra/lock"
 	"feedsystem/internal/infra/mq"
 	"feedsystem/internal/infra/ratelimit"
 	infra "feedsystem/internal/infra/sse"
@@ -94,7 +95,8 @@ func isForbiddenStaticPath(name string) bool {
 	return blocked
 }
 
-func SetupRouter(sqlDB *gorm.DB, cache *cache.RedisCache, rmq *mq.RabbitMQ, authMiddleware *middleware.AuthMiddleware, hub *infra.Hub) *gin.Engine {
+func SetupRouter(sqlDB *gorm.DB, cache *cache.RedisCache, rmq *mq.RabbitMQ,
+	authMiddleware *middleware.AuthMiddleware, hub *infra.Hub, locker lock.Locker) *gin.Engine {
 	// 创建一个默认的Gin引擎
 	r := gin.Default()
 
@@ -174,17 +176,17 @@ func SetupRouter(sqlDB *gorm.DB, cache *cache.RedisCache, rmq *mq.RabbitMQ, auth
 	// ==========================================
 	// 基础 Service (无其他 Service 依赖)
 	userService := service.NewUserService(userRepo, cache)
-	notificationService := service.NewNotificationService(cache, notificationRepo, videoRepo, commentRepo, likeRepo, socialRepo)
+	notificationService := service.NewNotificationService(cache, notificationRepo, videoRepo, commentRepo, likeRepo, socialRepo, locker)
 
 	// 业务 Service (依赖基础 Service)
 	likeService := service.NewLikeService(likeRepo, likeMQ, userService, notificationService, cache)
-	videoService := service.NewVideoService(videoRepo, userService, cache, likeService)
+	videoService := service.NewVideoService(videoRepo, userService, cache, likeService, locker)
 	// 破循环依赖：这里把 VideoService 以接口形式注入回 LikeService
 	likeService.SetVideoDetailer(videoService)
 	commentService := service.NewCommentService(commentRepo, commentMQ, cache, likeService, videoService, notificationService)
 	socialService := service.NewSocialService(socialRepo, cache, userService, notificationService)
 	feedService := service.NewFeedService(feedRepo, likeService, socialService, commentService, userService)
-	chunkService := service.NewChunkService(chunkRepo)
+	chunkService := service.NewChunkService(chunkRepo, locker)
 	messageService := service.NewMessageService(messageRepo, cache, userService)
 
 	// ==========================================

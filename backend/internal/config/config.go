@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"feedsystem/internal/utils/logger"
 
@@ -24,6 +25,15 @@ type Config struct {
 	Redis_addr     string
 	Redis_password string
 	Redis_db       int
+
+	// Lock_backend 分布式锁后端：redis（默认）或 etcd
+	Lock_backend string
+	// Etcd 相关配置（Lock_backend=etcd 时使用，mini-etcd 要求 mTLS）
+	Etcd_addrs        []string
+	Etcd_cert_file    string
+	Etcd_key_file     string
+	Etcd_ca_file      string
+	Etcd_call_timeout time.Duration
 
 	MQ_Host     string
 	MQ_Port     int
@@ -51,6 +61,15 @@ func resolveRoot(raw, fallback string) string {
 		return fallback
 	}
 	return filepath.Clean(raw)
+}
+
+// resolveLockBackend 归一化锁后端配置：空值回退 redis，其余转小写。
+func resolveLockBackend(raw string) string {
+	backend := strings.ToLower(strings.TrimSpace(raw))
+	if backend == "" {
+		return "redis"
+	}
+	return backend
 }
 
 // splitCSV 解析逗号分隔配置，去掉空白项；空字符串返回空切片
@@ -88,6 +107,11 @@ func LoadConfig() error {
 		DB_dsn:             os.Getenv("MYSQL_DSN"),
 		Redis_addr:         os.Getenv("REDIS_ADDR"),
 		Redis_password:     os.Getenv("REDIS_PASSWORD"),
+		Lock_backend:       resolveLockBackend(os.Getenv("LOCK_BACKEND")),
+		Etcd_addrs:         splitCSV(os.Getenv("ETCD_ADDRS")),
+		Etcd_cert_file:     strings.TrimSpace(os.Getenv("ETCD_CERT_FILE")),
+		Etcd_key_file:      strings.TrimSpace(os.Getenv("ETCD_KEY_FILE")),
+		Etcd_ca_file:       strings.TrimSpace(os.Getenv("ETCD_CA_FILE")),
 		JWT_secret:         os.Getenv("JWT_SECRET"),
 		MQ_Host:            os.Getenv("MQ_HOST"),
 		MQ_Username:        os.Getenv("MQ_USERNAME"),
@@ -123,6 +147,18 @@ func LoadConfig() error {
 		}
 	}
 	AppConfig.Redis_db = redisDB
+
+	// etcd 调用超时（带默认值的 duration 字段）：默认 3s，解析失败时回退默认值并告警
+	etcdCallTimeout := 3 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("ETCD_CALL_TIMEOUT")); raw != "" {
+		if d, e := time.ParseDuration(raw); e != nil || d <= 0 {
+			logger.Warn("invalid ETCD_CALL_TIMEOUT, using default",
+				logger.String("value", raw), logger.Duration("default", etcdCallTimeout), logger.Err(e))
+		} else {
+			etcdCallTimeout = d
+		}
+	}
+	AppConfig.Etcd_call_timeout = etcdCallTimeout
 
 	jwtExpStr := os.Getenv("JWT_EXPIRE_HOUR")
 	jwtExpHour := 24 // 默认24小时

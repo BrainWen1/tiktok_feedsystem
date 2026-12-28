@@ -3,6 +3,9 @@ FROM golang:1.26.3-alpine AS builder
 WORKDIR /app
 # 设置国内代理加速依赖下载
 ENV GOPROXY=https://goproxy.cn,direct
+# go.mod 中 replace mini-etcd => ../../mini-etcd，相对 /app 即 /mini-etcd。
+# 通过 compose 的 additional_contexts.mini_etcd 注入本地 mini-etcd 源码目录。
+COPY --from=mini_etcd . /mini-etcd
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
