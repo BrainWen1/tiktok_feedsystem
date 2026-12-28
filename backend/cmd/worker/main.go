@@ -75,6 +75,8 @@ func run() error {
 	rmq, err := mq.ConnectRabbitMQWithRetry(6) // 尝试连接 RabbitMQ，失败时按指数退避重试，最多重试5次（2s, 4s, 8s，10s，10s，10s）
 	if err != nil {
 		return fmt.Errorf("connect rabbitmq: %w", err)
+	} else {
+		logger.Info("rabbitmq connected")
 	}
 	defer rmq.Close() // 退出时释放MQ连接
 
