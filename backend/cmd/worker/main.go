@@ -108,12 +108,21 @@ func run() error {
 	}
 	logger.Info("redis connected")
 
-	// 初始化分布式锁（worker 只用到通知业务键锁）
-	redisLocker := lock.NewRedisLocker(redisCache)
-	defer redisLocker.Close()
+	// 初始化分布式锁（worker 只用到通知业务键锁，后端与 main 保持一致）
+	locker, err := lock.NewLocker(config.AppConfig.Lock_backend, redisCache, lock.EtcdConfig{
+		Addrs:       config.AppConfig.Etcd_addrs,
+		CertFile:    config.AppConfig.Etcd_cert_file,
+		KeyFile:     config.AppConfig.Etcd_key_file,
+		CAFile:      config.AppConfig.Etcd_ca_file,
+		CallTimeout: config.AppConfig.Etcd_call_timeout,
+	})
+	if err != nil {
+		return fmt.Errorf("init locker: %w", err)
+	}
+	defer locker.Close()
 
 	// 初始化Service
-	notificationService := service.NewNotificationService(redisCache, notificationRepo, videoRepo, commentRepo, likeRepo, socialRepo, redisLocker)
+	notificationService := service.NewNotificationService(redisCache, notificationRepo, videoRepo, commentRepo, likeRepo, socialRepo, locker)
 
 	// 信号监听：SIGINT/SIGTERM 触发优雅退出
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

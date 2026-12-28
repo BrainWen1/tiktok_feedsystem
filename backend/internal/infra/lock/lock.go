@@ -27,4 +27,11 @@ type Locker interface {
 	Unlock(context.Context, string, string) error
 }
 
+// ClosableLocker 是带资源关闭能力的锁实现。
+// 由工厂创建（如 NewLocker）返回，供 main / worker 在退出时释放连接。
+type ClosableLocker interface {
+	Locker
+	Close() error
+}
+
 // 错误语义
